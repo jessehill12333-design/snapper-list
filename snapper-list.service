@@ -1,0 +1,11 @@
+[Unit]
+Description=Snapper snapshots tray indicator
+After=graphical-session.target
+
+[Service]
+ExecStart=/tumble-storage/tumble-script/snapper-list/snapper-list.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -28,8 +28,10 @@ def get_snapshots():
             line = line.strip()
             if not line or line.startswith('#') or line.startswith('─') or line.startswith('Number'):
                 continue
+            # Keep empty date/description columns.  Removing empty fields
+            # shifts the columns and drops valid snapshots such as post
+            # snapshots whose description is blank.
             parts = [p.strip() for p in line.split('│')]
-            parts = [p for p in parts if p]
             if len(parts) >= 4:
                 num = parts[0].strip().rstrip('*')
                 stype = parts[1].strip()
@@ -37,17 +39,56 @@ def get_snapshots():
                 desc = parts[3].strip()
                 snapshots.append((int(num), stype, date, desc))
         snapshots.sort(key=lambda x: x[0], reverse=True)
-        return snapshots
+        build_labels = get_build_labels([snapshot[0] for snapshot in snapshots])
+        return [snapshot + (build_labels.get(snapshot[0], ""),) for snapshot in snapshots]
     except Exception as e:
-        return [('error', '', '', str(e))]
+        return [('error', '', '', str(e), '')]
+
+
+def get_build_labels(snapshot_numbers):
+    """Read each snapshot's openSUSE name and VERSION_ID from os-release."""
+    if not snapshot_numbers:
+        return {}
+
+    script = r'''
+for num in "$@"; do
+    path="/.snapshots/$num/snapshot/etc/os-release"
+    if [ "$num" = 0 ] || [ ! -r "$path" ]; then
+        path=/etc/os-release
+    fi
+    name=$(sed -n 's/^NAME=//p' "$path" | head -n 1 | tr -d '"')
+    version=$(sed -n 's/^VERSION_ID=//p' "$path" | head -n 1 | tr -d '"')
+    printf '%s\t%s\t%s\n' "$num" "$name" "$version"
+done
+'''
+    try:
+        result = subprocess.run(
+            ['sudo', '-n', 'bash', '-c', script, 'snapper-list']
+            + [str(number) for number in snapshot_numbers],
+            capture_output=True, text=True, timeout=10
+        )
+        if result.returncode != 0:
+            return {}
+        labels = {}
+        for line in result.stdout.splitlines():
+            parts = line.split('\t', 2)
+            if len(parts) == 3:
+                number, name, version = (part.strip() for part in parts)
+                if name and version:
+                    labels[int(number)] = f"{name} {version}"
+        return labels
+    except Exception:
+        return {}
 
 
 def build_full_text(snapshots):
     if not snapshots:
         return "No snapshots found"
     lines = []
-    for num, stype, date, desc in snapshots:
+    for num, stype, date, desc, build_label in snapshots:
         label = f"{num} [{stype}]"
+        if build_label:
+            label += f" [{build_label}]"
         if date:
             label += f" {date}"
         if desc:

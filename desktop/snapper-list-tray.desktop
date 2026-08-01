@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Snapper Snapshots Tray
+Comment=Show snapper snapshots in the system tray (tooltip lists all snapshots newest to oldest)
+Exec=/tumble-storage/tumble-script/snapper-list/run.sh start
+Path=/tumble-storage/tumble-script/snapper-list
+Terminal=false
+Icon=drive-harddisk
+Categories=System;
+StartupNotify=false
+X-KDE-Trusted=true
+X-TumbleScript-Args=start
+Actions=restart-script;quit-script;
+
+[Desktop Action restart-script]
+Name=Restart Script
+Exec=systemctl --user restart snapper-list.service
+
+[Desktop Action quit-script]
+Name=Quit Script
+Exec=systemctl --user stop snapper-list.service

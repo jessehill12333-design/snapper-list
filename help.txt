@@ -1,0 +1,67 @@
+SNAPPER SNAPSHOTS HELP
+======================
+
+SNAPSHOT TYPES
+
+single
+  A standalone snapshot that is not part of a pre/post transaction pair.
+
+pre
+  A snapshot created before a package or system transaction.
+
+post
+  A snapshot created after that transaction. It is linked to its matching
+  pre snapshot.
+
+zypp(zypper)
+  The transaction was started by Zypper. This is the description, not the
+  snapshot type.
+
+COMMON SNAPSHOT FIELDS
+
+number
+  The snapshot ID, such as 152.
+
+*
+  Marks the currently active snapshot in Snapper's list.
+
+read-only: yes
+  The historical snapshot cannot be modified directly.
+
+read-only: no
+  The snapshot is writable.
+
+active: yes
+  The snapshot is currently mounted as the root filesystem.
+
+default: yes
+  The snapshot is selected as the normal boot default.
+
+current / snapshot 0
+  A virtual entry representing the current system, not a normal stored
+  snapshot.
+
+cleanup: number
+  Snapper's retention policy for that snapshot.
+
+important
+  A snapshot protected from ordinary cleanup when it is marked important.
+
+CONTEXT-MENU FIELDS
+
+[kernels: ...]
+  Lists all kernel versions registered as bootable for that snapshot. These
+  are alternative boot choices, not kernels running simultaneously.
+
+[openSUSE Tumbleweed YYYYMMDD]
+  The openSUSE system/build label stored inside that snapshot. It is not the
+  snapshot creation date.
+
+DATE
+  The date and time when Snapper created the snapshot.
+
+CONTEXT MENU ACTIONS
+
+Detail
+  Opens a generated text report containing these definitions and the values
+  for every snapshot currently shown by the tray.

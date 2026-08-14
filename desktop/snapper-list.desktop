@@ -2,8 +2,8 @@
 Type=Application
 Name=Snapper Snapshots Tray
 Comment=Show snapper snapshots in the system tray (tooltip lists all snapshots newest to oldest)
-Exec=/tumble-storage/tumble-script/snapper-list/run.sh start
-Path=/tumble-storage/tumble-script/snapper-list
+Exec=/OS-keep/tumble-script/snapper-list/run.sh start
+Path=/OS-keep/tumble-script/snapper-list
 Terminal=false
 Icon=drive-harddisk
 Categories=System;

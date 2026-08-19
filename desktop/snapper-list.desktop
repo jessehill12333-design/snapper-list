@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Snapper Snapshots Tray
-Comment=Show snapper snapshots in the system tray (tooltip lists all snapshots newest to oldest)
+Name=Snapper Tray
+Comment=Show snapper snapshots in the system tray (left-click popup lists all snapshots newest to oldest)
 Exec=/OS-keep/tumble-script/snapper-list/run.sh start
 Path=/OS-keep/tumble-script/snapper-list
 Terminal=false
-Icon=drive-harddisk
+Icon=/OS-keep/tumble-script/snapper-list/desktop/snapper-list.svg
 Categories=System;
 StartupNotify=false
 X-KDE-Trusted=true

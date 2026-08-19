@@ -2,17 +2,19 @@
 import subprocess
 import re
 import os
+import sys
+import json
 import threading
 import signal
-import gi
-gi.require_version('Gtk', '3.0')
-gi.require_version('AyatanaAppIndicator3', '0.1')
-from gi.repository import Gtk, GLib, AyatanaAppIndicator3
-from PIL import Image, ImageDraw, ImageFont
+from pathlib import Path
+
+os.environ["QT_QPA_PLATFORM"] = "xcb"
+
+from PySide6 import QtCore, QtGui, QtSvg, QtWidgets
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_DIR = os.path.join(SCRIPT_DIR, 'state')
-ICON_PATH = os.path.join(STATE_DIR, 'snapper-list.png')
+ICON_SVG_PATH = os.path.join(SCRIPT_DIR, 'desktop', 'snapper-list.svg')
 HELP_PATH = os.path.join(SCRIPT_DIR, 'help.txt')
 DETAIL_PATH = os.path.join(STATE_DIR, 'snapshot-details.txt')
 
@@ -169,7 +171,7 @@ def build_full_text(snapshots):
         if desc:
             label += f" - {desc}"
         lines.append(label)
-    header = f"Snapper Snapshots ({len(snapshots)} total)"
+    header = f"Snapper ({len(snapshots)})"
     return header + "\n" + "\n".join(lines)
 
 
@@ -242,115 +244,294 @@ def build_detail_text(snapshots):
 
 
 def build_summary(snapshots):
-    return f"S: {len(snapshots)}"
+    return f"Snapper ({len(snapshots)})"
 
 
-def make_icon():
-    os.makedirs(STATE_DIR, exist_ok=True)
-    size = 22
-    img = Image.new('RGBA', (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    font = None
-    for path in [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-    ]:
-        try:
-            font = ImageFont.truetype(path, 16)
-            break
-        except (IOError, OSError):
-            continue
-    if font is None:
-        font = ImageFont.load_default()
-    bbox = draw.textbbox((0, 0), "S", font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-    x = (size - tw) / 2 - bbox[0]
-    y = (size - th) / 2 - bbox[1]
-    draw.text((x, y), "S", fill=(255, 255, 255, 255), font=font)
-    img.save(ICON_PATH)
-    return ICON_PATH
-
-
-class SnapperTray:
-    def __init__(self):
-        self.indicator = None
-        self.info_item = None
-        self.summary = ""
-        self.full_text = ""
-        self.detail_text = "Snapshot details are still loading. Choose Refresh and try again.\n"
-        self._build_ui()
-        self._refresh()
-        GLib.timeout_add_seconds(300, self._periodic_refresh)
-
-    def _build_ui(self):
-        icon_path = make_icon()
-        self.indicator = AyatanaAppIndicator3.Indicator.new(
-            "snapper-list-tray",
-            icon_path,
-            AyatanaAppIndicator3.IndicatorCategory.SYSTEM_SERVICES,
+def _load_icon_svg():
+    """Return the icon SVG text. Source of truth is desktop/snapper-list.svg,
+    so the tray and the Dolphin thumbnail always render the same pixels."""
+    try:
+        with open(ICON_SVG_PATH, 'r', encoding='utf-8') as svg_file:
+            return svg_file.read()
+    except (OSError, IOError):
+        return (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">'
+            '<rect x="0" y="0" width="64" height="64" rx="12" fill="#6d28d9"/>'
+            '<text x="32" y="48" font-family="DejaVu Sans" font-size="46" '
+            'font-weight="bold" fill="#ffffff" text-anchor="middle">S</text>'
+            '</svg>'
         )
-        self.indicator.set_status(AyatanaAppIndicator3.IndicatorStatus.ACTIVE)
-        self.indicator.set_title("Snapper")
-        self.indicator.set_label("...", "")
 
-        menu = Gtk.Menu()
 
-        self.info_item = Gtk.MenuItem()
-        self.info_item.set_sensitive(False)
-        self.info_label = Gtk.Label(label="Loading...", xalign=0)
-        self.info_label.set_markup('<span foreground="white">Loading...</span>')
-        self.info_item.add(self.info_label)
-        menu.append(self.info_item)
+def svg_to_icon(svg_text, size=64):
+    """Render SVG to a QPixmap and return a QIcon. Done in-process via Qt's
+    QSvgRenderer, exactly like opencode-go-cost, so Plasma's on-disk icon
+    cache can never go stale on us."""
+    renderer = QtSvg.QSvgRenderer(QtCore.QByteArray(svg_text.encode("utf-8")))
+    pixmap = QtGui.QPixmap(size, size)
+    pixmap.fill(QtCore.Qt.GlobalColor.transparent)
+    painter = QtGui.QPainter(pixmap)
+    renderer.render(painter)
+    painter.end()
+    return QtGui.QIcon(pixmap)
 
-        menu.append(Gtk.SeparatorMenuItem())
 
-        refresh_item = Gtk.MenuItem(label="Refresh")
-        refresh_item.connect("activate", lambda *_: self._refresh())
-        menu.append(refresh_item)
+_ICON_CACHE = {"svg": None, "icon": None}
 
-        help_item = Gtk.MenuItem(label="Help")
-        help_item.connect("activate", lambda *_: self._open_help())
-        menu.append(help_item)
 
-        detail_item = Gtk.MenuItem(label="Detail")
-        detail_item.connect("activate", lambda *_: self._open_detail())
-        menu.append(detail_item)
+def get_icon():
+    cached_svg = _ICON_CACHE["svg"]
+    current_svg = _load_icon_svg()
+    if cached_svg != current_svg or _ICON_CACHE["icon"] is None:
+        _ICON_CACHE["svg"] = current_svg
+        _ICON_CACHE["icon"] = svg_to_icon(current_svg)
+    return _ICON_CACHE["icon"]
 
-        restart_item = Gtk.MenuItem(label="Restart Script")
-        restart_item.connect("activate", lambda *_: self._restart())
-        menu.append(restart_item)
 
-        quit_item = Gtk.MenuItem(label="Quit Script")
-        quit_item.connect("activate", lambda *_: Gtk.main_quit())
-        menu.append(quit_item)
+PLASMA_TRAY_GEOMETRY_SCRIPT = """
+var out = [];
+var ps = panels();
+for (var i = 0; i < ps.length; ++i) {
+    var p = ps[i];
+    var sg = screenGeometry(p.screen);
+    var ws = p.widgets();
+    for (var j = 0; j < ws.length; ++j) {
+        var w = ws[j];
+        if (w.type === "org.kde.plasma.systemtray") {
+            out.push({
+                x: sg.x + w.geometry.x,
+                y: sg.y + sg.height - p.height + w.geometry.y,
+                width: w.geometry.width,
+                height: w.geometry.height
+            });
+        }
+    }
+}
+print(JSON.stringify(out));
+"""
 
-        menu.show_all()
-        self.indicator.set_menu(menu)
 
-    def _refresh(self):
-        def fetch():
-            snapshots = get_snapshots()
-            full = build_full_text(snapshots)
-            detail = build_detail_text(snapshots)
-            summary = build_summary(snapshots)
-            GLib.idle_add(self._update_ui, summary, full, detail)
-        threading.Thread(target=fetch, daemon=True).start()
+def _plasma_tray_rects():
+    try:
+        result = subprocess.run(
+            [
+                "qdbus6",
+                "org.kde.plasmashell",
+                "/PlasmaShell",
+                "org.kde.PlasmaShell.evaluateScript",
+                PLASMA_TRAY_GEOMETRY_SCRIPT,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=1,
+            check=False,
+        )
+        return [
+            QtCore.QRect(
+                int(item["x"]),
+                int(item["y"]),
+                int(item["width"]),
+                int(item["height"]),
+            )
+            for item in json.loads(result.stdout.strip())
+        ]
+    except (OSError, TypeError, ValueError, json.JSONDecodeError, subprocess.SubprocessError):
+        return []
 
-    def _update_ui(self, summary, full, detail):
-        self.summary = summary
-        self.full_text = full
-        self.detail_text = detail
-        self.indicator.set_title(full)
-        self.indicator.set_label(summary, "")
-        escaped = GLib.markup_escape_text(full)
-        self.info_label.set_markup(f'<span foreground="white">{escaped}</span>')
-        return False
 
-    def _periodic_refresh(self):
-        self._refresh()
+def _tray_anchor(tray_geometry):
+    rects = _plasma_tray_rects()
+    primary_screen = QtGui.QGuiApplication.primaryScreen()
+    if primary_screen:
+        primary_rects = [
+            rect for rect in rects if primary_screen.geometry().intersects(rect)
+        ]
+        if primary_rects:
+            return max(primary_rects, key=lambda rect: rect.center().x()).center()
+    if rects:
+        return max(rects, key=lambda rect: rect.center().x()).center()
+    if primary_screen:
+        geometry = primary_screen.geometry()
+        return QtCore.QPoint(geometry.center().x(), geometry.bottom() - 24)
+    if tray_geometry.isValid() and not tray_geometry.isEmpty():
+        return tray_geometry.center()
+    return QtGui.QCursor.pos()
+
+
+class TrayTooltipPopup(QtWidgets.QLabel):
+    """Tooltip-styled detail window for left-click."""
+
+    def __init__(self, app):
+        flags = (
+            QtCore.Qt.WindowType.Tool
+            | QtCore.Qt.WindowType.FramelessWindowHint
+            | QtCore.Qt.WindowType.WindowStaysOnTopHint
+        )
+        super().__init__(None, flags)
+        self.app = app
+        self.setAttribute(QtCore.Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.StrongFocus)
+        self.setTextFormat(QtCore.Qt.TextFormat.PlainText)
+        font = QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.SystemFont.FixedFont)
+        font.setPointSizeF(font.pointSizeF() * 1.3)
+        self.setFont(font)
+        self.setMargin(8)
+        self.setWordWrap(False)
+        self.setStyleSheet(
+            "QLabel { color: palette(toolTipText); "
+            "background: palette(toolTipBase); border: 1px solid palette(mid); "
+            "border-radius: 4px; padding: 4px; }"
+        )
+        self.dismiss_timer = QtCore.QTimer(self)
+        self.dismiss_timer.setInterval(100)
+        self.dismiss_timer.setSingleShot(True)
+        self.dismiss_timer.timeout.connect(self._dismiss_if_inactive)
+
+    def show_text(self, text, anchor):
+        screen = QtGui.QGuiApplication.screenAt(anchor) or QtGui.QGuiApplication.primaryScreen()
+        available = screen.availableGeometry()
+        max_width = max(320, available.width() - 24)
+        max_height = max(120, available.height() - 24)
+
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(QtCore.QSize(16777215, 16777215))
+        self.setWordWrap(False)
+        self.setText(text)
+        self.adjustSize()
+        if self.width() > max_width:
+            self.setWordWrap(True)
+            self.setFixedWidth(max_width)
+            self.adjustSize()
+        if self.height() > max_height:
+            self.setFixedHeight(max_height)
+
+        x = anchor.x() - self.width() // 2
+        above_y = anchor.y() - self.height() - 8
+        below_y = anchor.y() + 10
+        y = above_y if above_y >= available.top() else below_y
+        x = max(available.left(), min(x, available.right() - self.width() + 1))
+        y = max(available.top(), min(y, available.bottom() - self.height() + 1))
+        self.move(x, y)
+        self.show()
+        self.move(x, y)
+        self.raise_()
+        self.activateWindow()
+        self.setFocus(QtCore.Qt.FocusReason.OtherFocusReason)
+        self.app.removeEventFilter(self)
+        self.app.installEventFilter(self)
+        self.dismiss_timer.start(500)
+
+    def hide_popup(self):
+        self.dismiss_timer.stop()
+        self.app.removeEventFilter(self)
+        self.hide()
+
+    def _dismiss_if_inactive(self):
+        if not self.isVisible():
+            return
+        if QtGui.QGuiApplication.focusWindow() is not self:
+            self.hide_popup()
+        elif self.isVisible():
+            self.dismiss_timer.start()
+
+    def eventFilter(self, watched, event):
+        if self.isVisible():
+            if event.type() == QtCore.QEvent.Type.KeyPress and event.key() == QtCore.Qt.Key.Key_Escape:
+                self.hide_popup()
+                return True
+            if event.type() == QtCore.QEvent.Type.MouseButtonPress:
+                self.hide_popup()
+            elif event.type() in (
+                QtCore.QEvent.Type.ApplicationDeactivate,
+                QtCore.QEvent.Type.WindowDeactivate,
+            ):
+                self.hide_popup()
+        return super().eventFilter(watched, event)
+
+    def closeEvent(self, event):
+        self.app.removeEventFilter(self)
+        super().closeEvent(event)
+
+
+class SnapperTray(QtCore.QObject):
+    update_ready = QtCore.Signal(object)
+
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        self.refresh_in_flight = False
+        self.summary = "Snapper (...)"
+        self.full_text = "Snapshot list is still loading."
+        self.detail_text = "Snapshot details are still loading. Choose Refresh and try again.\n"
+
+        self.tray = QtWidgets.QSystemTrayIcon(app)
+        self.tray.setIcon(get_icon())
+        self.tray.setToolTip("")
+        self.tooltip_popup = TrayTooltipPopup(app)
+
+        self.menu = QtWidgets.QMenu()
+        self.status_action = self.menu.addAction("Loading...")
+        self.status_action.setEnabled(False)
+        self.menu.addSeparator()
+        self.menu.addAction("Refresh", self.refresh)
+        self.menu.addAction("Help", self._open_help)
+        self.menu.addAction("Detail", self._open_detail)
+        self.menu.addSeparator()
+        self.menu.addAction("Restart Script", self._restart)
+        self.menu.addAction("Quit Script", self.app.quit)
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self._on_activated)
+
+        # Show only after the icon and initial native tooltip are ready. Plasma
+        # then registers this as a StatusNotifierItem instead of an XEmbed/X11
+        # window, so panel hover and the tooltip both work on KDE Wayland.
+        self.tray.show()
+
+        self.update_ready.connect(
+            self._apply_update, QtCore.Qt.ConnectionType.QueuedConnection
+        )
+        self.timer = QtCore.QTimer(app)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(300_000)
+        self.refresh()
+
+    def refresh(self):
+        if self.refresh_in_flight:
+            return True
+        self.refresh_in_flight = True
+
+        def task():
+            try:
+                snapshots = get_snapshots()
+                full = build_full_text(snapshots)
+                detail = build_detail_text(snapshots)
+                summary = build_summary(snapshots)
+                self.update_ready.emit({"summary": summary, "full": full, "detail": detail})
+            except Exception as error:
+                self.update_ready.emit({
+                    "summary": "Snapper (error)",
+                    "full": f"Unable to read snapshots:\n{error}",
+                    "detail": f"Unable to read snapshots:\n{error}\n",
+                })
+
+        threading.Thread(target=task, daemon=True).start()
         return True
+
+    @QtCore.Slot(object)
+    def _apply_update(self, update):
+        self.refresh_in_flight = False
+        self.summary = update["summary"]
+        self.full_text = update["full"]
+        self.detail_text = update["detail"]
+        self.tray.setIcon(get_icon())
+        self.tray.setToolTip("")
+        self.status_action.setText(self.summary)
+
+    def _on_activated(self, reason):
+        if reason == QtWidgets.QSystemTrayIcon.ActivationReason.Trigger:
+            self.tooltip_popup.show_text(
+                self.full_text, _tray_anchor(self.tray.geometry())
+            )
 
     def _open_help(self):
         subprocess.Popen(
@@ -372,19 +553,27 @@ class SnapperTray:
         )
 
     def _restart(self):
+        self.tray.hide()
+        self.app.processEvents()
         subprocess.run(
             ['systemctl', '--user', '--no-block', 'restart', 'snapper-list.service'],
             check=False,
             timeout=5,
         )
-        Gtk.main_quit()
+        self.app.quit()
 
 
 def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-    SnapperTray()
-    Gtk.main()
+    app = QtWidgets.QApplication(sys.argv)
+    app.setApplicationName("snapper-list")
+    app.setQuitOnLastWindowClosed(False)
+    if not QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+        print("System tray is not available in this session.", file=sys.stderr)
+        return 1
+    app.snapper_tray = SnapperTray(app)
+    return app.exec()
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

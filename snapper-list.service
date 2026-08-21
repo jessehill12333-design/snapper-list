@@ -3,7 +3,7 @@ Description=Snapper snapshots tray indicator
 After=graphical-session.target
 
 [Service]
-ExecStart=/OS-keep/tumble-script/snapper-list/snapper-list.py
+ExecStart=/OS-keep/tumble-script/snapper-list/run.sh tray
 Restart=on-failure
 RestartSec=5
 
